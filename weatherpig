@@ -64,7 +64,7 @@ section(){ echo; printf '%b\n' "${GOLD}${BOLD}  $1${RESET}"; rule; }
 fetch_json() { # $1=lat $2=lon -> JSON on stdout
   local lat="$1" lon="$2"
   curl -sL -A "$UA" --max-time 20 \
-    "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FNew_York&forecast_days=8" \
+    "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FNew_York&forecast_days=8" \
   2>/dev/null
 }
 
@@ -126,6 +126,28 @@ cur   = data["current"]
 hours = data["hourly"]
 days  = data["daily"]
 
+# ---- day/night window: sunrise/sunset +/- 30min ~ civil twilight ----
+# (Open-Meteo has no civil-twilight variables; 30min buffer approximates them)
+TWILIGHT_MIN = 30
+def _hm(iso): return int(iso[11:13]) * 60 + int(iso[14:16])
+try:
+    dawn = _hm(data["daily"]["sunrise"][0]) - TWILIGHT_MIN
+    dusk = _hm(data["daily"]["sunset"][0]) + TWILIGHT_MIN
+except (KeyError, IndexError, TypeError, ValueError):
+    dawn, dusk = 5 * 60, 20 * 60  # sensible default ~ Cabot mean
+
+def is_night(ts):
+    m = _hm(ts)
+    return m < dawn or m >= dusk
+
+def emo_at(code, ts):
+    if is_night(ts):
+        if code == 0:   return "🌙"   # clear night
+        if code == 1:   return "🌙"   # mostly clear night
+        if code == 2:   return "☁️"   # partly cloudy night
+        return EMOJI.get(code or 0, "🐽")  # clouds/rain/snow read fine at night
+    return EMOJI.get(code or 0, "🐽")
+
 # ---- now ----
 desc = wcd(cur["weather_code"])
 print()
@@ -149,7 +171,7 @@ for i, ts in enumerate(hours["time"]):
     temp = round(hours["temperature_2m"][i])
     pp   = hours["precipitation_probability"][i] or 0
     mark = " ☔" if pp >= 50 else ""
-    print(f"  {emo(hours['weather_code'][i])} {h12:>2}{ap:<3} {temp:>3}°F  {pp:>3}% precip  {wcd(hours['weather_code'][i])}{mark}")
+    print(f"  {emo_at(hours['weather_code'][i], ts)} {h12:>2}{ap:<3} {temp:>3}°F  {pp:>3}% precip  {wcd(hours['weather_code'][i])}{mark}")
 
 # ---- 7-day outlook ----
 print()
@@ -163,7 +185,7 @@ for i in range(min(7, len(days["time"]))):
     pp   = days["precipitation_probability_max"][i] or 0
     rain = days["precipitation_sum"][i] or 0
     bar  = "#" * min(pp // 10, 10)
-    print(f"  {emo(days['weather_code'][i])} {name:<5} {lo:>3}–{hi:<3}°F  {pp:>3}%  {wcd(days['weather_code'][i]):<16} "
+    print(f"  {emo_at(days['weather_code'][i], days['time'][i] + 'T12:00')} {name:<5} {lo:>3}–{hi:<3}°F  {pp:>3}%  {wcd(days['weather_code'][i]):<16} "
           f"{rain:>4.2f} in  [{bar:<10}]")
 
 print()
