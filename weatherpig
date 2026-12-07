@@ -104,6 +104,20 @@ WMO = {
 }
 def wcd(code): return WMO.get(code or 0, "Unknown")
 
+EMOJI = {
+    0:"☀️",1:"🌤️",2:"⛅",3:"☁️",
+    45:"🌫️",48:"🌫️",
+    51:"🌦️",53:"🌦️",55:"🌧️",
+    56:"🌧️",57:"🌧️",
+    61:"🌦️",63:"🌧️",65:"🌧️",
+    66:"🌧️",67:"🌧️",
+    71:"🌨️",73:"🌨️",75:"❄️",77:"🌨️",
+    80:"🌦️",81:"🌧️",82:"🌧️",
+    85:"🌨️",86:"🌨️",
+    95:"⛈️",96:"⛈️",99:"⛈️",
+}
+def emo(code): return EMOJI.get(code or 0, "🐽")
+
 def rule():
     print(f"{dim}  {rule_char*52}{reset}")
 
@@ -135,7 +149,7 @@ for i, ts in enumerate(hours["time"]):
     temp = round(hours["temperature_2m"][i])
     pp   = hours["precipitation_probability"][i] or 0
     mark = " ☔" if pp >= 50 else ""
-    print(f"  {h12:>2}{ap:<3} {temp:>3}°F  {pp:>3}% precip  {wcd(hours['weather_code'][i])}{mark}")
+    print(f"  {emo(hours['weather_code'][i])} {h12:>2}{ap:<3} {temp:>3}°F  {pp:>3}% precip  {wcd(hours['weather_code'][i])}{mark}")
 
 # ---- 7-day outlook ----
 print()
@@ -149,7 +163,7 @@ for i in range(min(7, len(days["time"]))):
     pp   = days["precipitation_probability_max"][i] or 0
     rain = days["precipitation_sum"][i] or 0
     bar  = "#" * min(pp // 10, 10)
-    print(f"  {name:<5} {lo:>3}–{hi:<3}°F  {pp:>3}%  {wcd(days['weather_code'][i]):<16} "
+    print(f"  {emo(days['weather_code'][i])} {name:<5} {lo:>3}–{hi:<3}°F  {pp:>3}%  {wcd(days['weather_code'][i]):<16} "
           f"{rain:>4.2f} in  [{bar:<10}]")
 
 print()
