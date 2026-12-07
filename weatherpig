@@ -1,1 +1,161 @@
-<see below>
+#!/usr/bin/env bash
+# weatherpig — snout for the sky. Cabot VT by default, or: weatherpig 05401
+# deps: curl, jq, python3
+# data: Open-Meteo (free, no key) · geocoding: zippopotam.us, Open-Meteo, Nominatim
+
+set -u
+UA="weatherpig/1.0 (personal terminal script)"
+TIMEOUT=12
+
+BOLD=$'\e[1m'; DIM=$'\e[2m'; RESET=$'\e[0m'
+GOLD=$'\e[1;33m'; RED=$'\e[31m'
+
+# ---------------- geocoding ----------------
+resolve_loc() { # $@ = args -> prints "lat|lon|label" or fails
+  local q="$*"
+  [[ "$q" =~ ^[0-9]{5}(-[0-9]{4})?$ ]] || {
+    echo "  ${RED}weatherpig: pass a 5-digit zipcode, e.g. weatherpig 05401${RESET}" >&2
+    return 1
+  }
+  local zip="${BASH_REMATCH[0]:0:5}"
+  local j plat plon pname pstate
+
+  j=$(curl -sL -A "$UA" --max-time "$TIMEOUT" "https://api.zippopotam.us/us/$zip" 2>/dev/null)
+  plat=$(jq -r '.places[0].latitude // empty' <<<"$j" 2>/dev/null)
+  if [[ -n "$plat" ]]; then
+    plon=$(jq -r '.places[0].longitude' <<<"$j")
+    pname=$(jq -r '.places[0]."place name"' <<<"$j")
+    pstate=$(jq -r '.places[0]."state abbreviation"' <<<"$j")
+    printf '%s|%s|%s, %s %s\n' "$plat" "$plon" "$pname" "$pstate" "$zip"
+    return 0
+  fi
+
+  j=$(curl -sL -A "$UA" --max-time "$TIMEOUT" \
+      "https://geocoding-api.open-meteo.com/v1/search?name=$zip&count=1&language=en&format=json" 2>/dev/null)
+  plat=$(jq -r '.results[0].latitude // empty' <<<"$j" 2>/dev/null)
+  if [[ -n "$plat" ]]; then
+    plon=$(jq -r '.results[0].longitude' <<<"$j")
+    pname=$(jq -r '.results[0].name' <<<"$j")
+    pstate=$(jq -r '.results[0].admin1 // empty' <<<"$j")
+    printf '%s|%s|%s, %s %s\n' "$plat" "$plon" "$pname" "$pstate" "$zip"
+    return 0
+  fi
+
+  j=$(curl -sL -A "$UA" --max-time "$TIMEOUT" \
+      "https://nominatim.openstreetmap.org/search?postalcode=$zip&country=USA&format=json&limit=1" 2>/dev/null)
+  plat=$(jq -r '.[0].lat // empty' <<<"$j" 2>/dev/null)
+  if [[ -n "$plat" ]]; then
+    plon=$(jq -r '.[0].lon' <<<"$j")
+    pname=$(jq -r '.[0].display_name' <<<"$j" | cut -d, -f1)
+    printf '%s|%s|%s %s\n' "$plat" "$plon" "$pname" "$zip"
+    return 0
+  fi
+
+  echo "  ${RED}weatherpig: couldn't locate zip $zip — try a nearby larger-town zip.${RESET}" >&2
+  return 1
+}
+
+# ---------------- presentation ----------------
+rule()   { printf '%b\n' "${DIM}  $(printf '─%.0s' {1..52})${RESET}"; }
+title()  { printf '%b\n' "${GOLD}${BOLD}  🐖 $1${RESET}"; }
+section(){ echo; printf '%b\n' "${GOLD}${BOLD}  $1${RESET}"; rule; }
+
+# ---------------- data plumbing ----------------
+fetch_json() { # $1=lat $2=lon -> JSON on stdout
+  local lat="$1" lon="$2"
+  curl -sL -A "$UA" --max-time 20 \
+    "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FNew_York&forecast_days=8" \
+  2>/dev/null
+}
+
+main() {
+  local lat lon label
+  if [[ $# -gt 0 ]]; then
+    IFS='|' read -r lat lon label < <(resolve_loc "$@") || exit 1
+  else
+    lat=44.4029; lon=-72.3104
+    label="Cabot, VT"
+  fi
+
+  local j
+  j=$(fetch_json "$lat" "$lon")
+  if ! jq -e . >/dev/null 2>&1 <<<"$j"; then
+    echo "  ${RED}weatherpig: forecast lookup failed (network or api hiccup).${RESET}" >&2
+    exit 1
+  fi
+
+  python3 - "$j" "$label" <<'PYEOF'
+import json, sys, datetime, shutil, unicodedata
+
+WIDTH = shutil.get_terminal_size((80, 24)).columns
+rule_char = "\u2500"
+dim, gold, bold, reset = "\033[2m", "\033[1;33m", "\033[1m", "\033[0m"
+WMO = {
+    0:"Clear",1:"Mostly clear",2:"Partly cloudy",3:"Overcast",
+    45:"Fog",48:"Fog",
+    51:"Drizzle",53:"Drizzle",55:"Drizzle",
+    56:"Freezing drizzle",57:"Freezing drizzle",
+    61:"Light rain",63:"Rain",65:"Heavy rain",
+    66:"Freezing rain",67:"Freezing rain",
+    71:"Light snow",73:"Snow",75:"Heavy snow",77:"Snow grains",
+    80:"Light showers",81:"Showers",82:"Violent showers",
+    85:"Snow showers",86:"Snow showers",
+    95:"Thunderstorm",96:"T-storm + hail",99:"T-storm + hail",
+}
+def wcd(code): return WMO.get(code or 0, "Unknown")
+
+def rule():
+    print(f"{dim}  {rule_char*52}{reset}")
+
+data, label = json.loads(sys.argv[1]), sys.argv[2]
+cur   = data["current"]
+hours = data["hourly"]
+days  = data["daily"]
+
+# ---- now ----
+desc = wcd(cur["weather_code"])
+print()
+print(f"{gold}{bold}  \U0001F416 {label} — {desc}, {round(cur['temperature_2m'])}°F{reset}")
+rule()
+print(f"{dim}  feels like {round(cur['apparent_temperature'])}°F · "
+      f"wind {round(cur['wind_speed_10m'])} mph · "
+      f"humidity {cur['relative_humidity_2m']}%{reset}")
+
+# ---- today, hour by hour ----
+print()
+print(f"{gold}{bold}  TODAY, HOUR BY HOUR{reset}")
+rule()
+today = cur["time"][:10]
+for i, ts in enumerate(hours["time"]):
+    if not ts.startswith(today):
+        continue
+    hh  = int(ts[11:13])
+    h12 = hh % 12 or 12
+    ap  = "am" if hh < 12 else "pm"
+    temp = round(hours["temperature_2m"][i])
+    pp   = hours["precipitation_probability"][i] or 0
+    mark = " ☔" if pp >= 50 else ""
+    print(f"  {h12:>2}{ap:<3} {temp:>3}°F  {pp:>3}% precip  {wcd(hours['weather_code'][i])}{mark}")
+
+# ---- 7-day outlook ----
+print()
+print(f"{gold}{bold}  SEVEN-DAY OUTLOOK{reset}")
+rule()
+for i in range(min(7, len(days["time"]))):
+    dt   = datetime.date.fromisoformat(days["time"][i])
+    name = "Today" if i == 0 else dt.strftime("%a")
+    hi   = round(days["temperature_2m_max"][i])
+    lo   = round(days["temperature_2m_min"][i])
+    pp   = days["precipitation_probability_max"][i] or 0
+    rain = days["precipitation_sum"][i] or 0
+    bar  = "#" * min(pp // 10, 10)
+    print(f"  {name:<5} {lo:>3}–{hi:<3}°F  {pp:>3}%  {wcd(days['weather_code'][i]):<16} "
+          f"{rain:>4.2f} in  [{bar:<10}]")
+
+print()
+print(f"{dim}  oink. open-meteo.com · default Cabot VT · override: weatherpig <5-digit-zip>{reset}")
+print()
+PYEOF
+}
+
+main "$@"
